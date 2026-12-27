@@ -19,38 +19,88 @@ I defined the product behaviour and the end-to-end workflows for:
 
 ## System architecture
 
-The design separates the vault engine from Windows-specific interaction and shell integration.
+The design separates the user-facing Windows shell, vault lifecycle orchestration, cryptographic engine and filesystem commit boundary. Credentials unlock a data key; they do not directly encrypt the file stream.
 
-```text
-Windows Explorer / Send To / Application UI
-                    |
-                    v
-             ChanduLocker UI
-                    |
-                    v
-             Vault lifecycle
-                    |
-          +---------+---------+
-          |                   |
-          v                   v
-   Credential handling   Session management
-          |                   |
-          +---------+---------+
-                    |
-                    v
-             Rust vault engine
-                    |
-          +---------+---------+
-          |                   |
-          v                   v
-   Authenticated vault   Filesystem transaction
-          |                   |
-          +---------+---------+
-                    |
-                    v
-       Verified lock / restore result
+```mermaid
+flowchart TB
+    subgraph ENTRY["Windows entry points"]
+      EX["Explorer context menu / Send To"]
+      APP["Desktop application<br/>Action wheel · Settings"]
+    end
+    subgraph APP_LAYER["Application and lifecycle"]
+      UI["User interaction"]
+      SESSION["Session controller<br/>Temporary unlock · Auto-relock · Quick lock"]
+      FLOW{"Requested operation"}
+    end
+    subgraph SECURITY["Credential and cryptographic boundary"]
+      AUTH["Password / Recovery key"]
+      KDF["Argon2id key derivation"]
+      WRAP["Wrap / unwrap random data key"]
+      ENGINE["Rust vault engine<br/>AES-256-GCM · Chunked records"]
+    end
+    subgraph STORAGE["Filesystem transaction boundary"]
+      TEMP["Temporary vault / restore files"]
+      VERIFY["Read-back authentication<br/>Content and metadata checks"]
+      COMMIT["Commit verified result"]
+      SOURCE["Original folder / final restored folder"]
+    end
+    EX --> UI
+    APP --> UI
+    UI --> SESSION --> FLOW
+    FLOW -->|Lock| AUTH
+    FLOW -->|Unlock / Restore| AUTH
+    AUTH --> KDF --> WRAP --> ENGINE
+    ENGINE --> TEMP --> VERIFY
+    VERIFY -->|Valid| COMMIT
+    VERIFY -->|Failure| TEMP
+    COMMIT --> SOURCE
+    SESSION -. relock trigger .-> FLOW
+    classDef ui fill:#e8f1ff,stroke:#356ac3,color:#142b4d
+    classDef crypto fill:#f1eaff,stroke:#7952b3,color:#30204b
+    classDef transaction fill:#fff2d9,stroke:#b7791f,color:#4a3210
+    classDef result fill:#e6f5ed,stroke:#27835a,color:#153d2b
+    class EX,APP,UI,SESSION,FLOW ui
+    class AUTH,KDF,WRAP,ENGINE crypto
+    class TEMP,VERIFY transaction
+    class COMMIT,SOURCE result
 ```
 
+## Lock transaction
+
+```mermaid
+flowchart TD
+    A["Select folder"] --> B["Validate files and filesystem cases"]
+    B --> C["Generate random data-encryption key"]
+    C --> D["Derive password and recovery wrapping keys"]
+    D --> E["Wrap data key independently"]
+    E --> F["Encrypt records in authenticated chunks"]
+    F --> G["Write temporary vault"]
+    G --> H["Read back and authenticate"]
+    H --> I{"Vault matches source?"}
+    I -->|No| X["Abort; preserve source"]
+    I -->|Yes| J["Commit verified vault"]
+    J --> K["Remove original files"]
+    K --> L(["Lock complete"])
+```
+
+## Unlock and restore transaction
+
+```mermaid
+flowchart TD
+    A["Select vault"] --> B["Validate vault header and format"]
+    B --> C["Password or recovery credential"]
+    C --> D["Derive wrapping key and unwrap data key"]
+    D --> E["Authenticate encrypted records"]
+    E --> F["Restore into temporary files"]
+    F --> G["Verify restored content and metadata"]
+    G --> H{"Restore valid and conflict-free?"}
+    H -->|No| X["Abort; retain vault"]
+    H -->|Yes| I["Commit restored folder"]
+    I --> J["Remove vault"]
+    J --> K(["Restore complete"])
+```
+
+**Integrity invariant:** destructive source/vault removal happens only after the replacement representation has been authenticated and verified.
 ## Lock workflow: integrity before source removal
 
 1. Validate the selected folder and reject unsupported filesystem objects.
