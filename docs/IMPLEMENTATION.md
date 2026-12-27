@@ -1,68 +1,42 @@
-﻿# ChanduLocker Implementation
+# ChanduLocker — Feature and Implementation Map
 
-## Source inventory
-```text
-BUILD.ps1
-Cargo.lock
-Cargo.toml
-INSTALL.ps1
-README.md
-SECURITY.md
-TESTS.md
-UI_REDESIGN_NOTES.md
-UNINSTALL.ps1
-package\AppxManifest.xml
-shell\Cargo.toml
-shell\src\lib.rs
-src\lib.rs
-src\main.rs
-src\ui.rs
-src\win.rs
-``` 
+## Folder lock
+User flow: select folder → Lock → set password → save recovery key outside the folder → confirm → wait for vault operation.
 
-## Dependencies
-### Cargo.toml
-```text
-[workspace]
-members = ["shell"]
+src/ui.rs gathers credentials and confirms the operation. src/lib.rs::lock creates key material and delegates to seal. The engine recursively scans and sorts paths, rejects unsupported entries, checks free space and file availability, encrypts in chunks, writes a temporary vault, authenticates and compares it with originals, commits the vault and only then removes originals.
 
-[package]
-name = "ChanduLocker"
-version = "0.1.0"
-edition = "2021"
-[dependencies]
-aes-gcm = { version = "0.10.3", features = ["zeroize"] }
-argon2 = { version = "0.5.3", features = ["zeroize"] }
-getrandom = "0.2"
-zeroize = "1"
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_LibraryLoader","Win32_System_Threading","Win32_Security","Win32_Storage_FileSystem"] }
-[profile.dev.package."*"]
-opt-level = 3
-[profile.release]
-opt-level = "z"
-lto = true
-strip = true
-codegen-units = 1
-panic = "abort"
-[profile.release.package.argon2]
-opt-level = 3
-[profile.release.package.blake2]
-opt-level = 3
+## Vault format and cryptography
+Implemented in src/lib.rs:
+- AES-256-GCM authenticated encryption.
+- Argon2id key derivation.
+- Random per-lock data-encryption key.
+- Separate password and recovery-key wrapping slots.
+- Tagged records for directories, files, chunks, metadata and terminal markers.
+- 1 MiB data chunks and versioned vault headers.
 
-```
-### Cargo.toml
-```text
-[package]
-name = "chandu_shell"
-version = "0.1.0"
-edition = "2021"
-[lib]
-crate-type = ["cdylib"]
-[dependencies]
-windows-core = "0.58"
-windows = { version = "0.58", features = ["implement","Win32_Foundation","Win32_System_Com","Win32_System_LibraryLoader","Win32_UI_Shell","Win32_UI_Shell_PropertiesSystem"] }
+A missing terminal record, truncated ciphertext or authentication failure is treated as corruption.
 
-```
+## Temporary unlock
+User flow: Temporary unlock → authenticate → restore files → retain relock session. The UI records the session before restoration so an interrupted unlock can still be relocked. A waiting process observes filesystem changes and seals after the configured idle period. Relock failures are surfaced.
 
-Document each feature with source paths, implementation approach, error handling and limitations.
+## Permanent unlock
+Authenticate with password or recovery key → restore through temporary files → verify restored content → remove vault and protection record. Existing conflicting files are not silently overwritten.
+
+## Password change and recovery
+change_password re-wraps the data key with a new password and copies the encrypted body unchanged. Recovery remains a separate access route. The UI supports recovery-key-driven password change and permanent unlock.
+
+## Quick lock and auto-lock
+The UI exposes Quick lock and configurable inactivity intervals (1, 5, 10, 30 minutes or disabled). Windows events and filesystem notifications are used instead of tight polling. A sign-in option registers a Quick lock startup entry.
+
+## Windows interaction layer
+src/ui.rs implements the eight-segment action wheel, keyboard navigation and settings. src/win.rs provides folder-operation exclusion, write-through rename, free-space checks, file-idle checks, alternate-stream inspection, metadata capture/restore and change notifications.
+
+## Explorer integration
+shell/src/lib.rs is a separate COM DLL implementing IExplorerCommand. It exposes a command for one selected folder and starts the main executable with the selected path. INSTALL.ps1 installs executable, DLL, Send To shortcut and Windows shell/package registration; UNINSTALL.ps1 reverses those changes.
+
+## Behaviour boundaries
+- Ordinary deletion is not secure erasure.
+- Temporary unlock means plaintext is present on disk until relocked.
+- Links, cloud placeholders, read-only/special files and unsupported alternate data streams are refused.
+- Access times, custom permissions, hard links and Zone.Identifier are not preserved as described in SECURITY.md.
+- Losing both password and recovery key means the data cannot be recovered.
