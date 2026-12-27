@@ -1,0 +1,12 @@
+# Security
+- AES-256-GCM in 1 MiB records, random data key per lock, counter nonces, required end record.
+- Argon2id (64 MiB, 3 passes) wraps the data key separately for password and 256-bit recovery key. No backdoor. Losing both means the data is gone.
+- Originals are deleted only after the vault is re-read and compared byte for byte.
+- Deletion is ordinary deletion, NOT secure erasure. Plaintext may survive on SSDs, backups, cloud history or shadow copies.
+- File names and data are encrypted; vault size still reveals approximate folder size.
+- Kept: creation and modified times, hidden/system/archive attributes. Not kept: access times, custom permissions, hard links, the Zone.Identifier stream. Files with other alternate data streams, links, read-only files and cloud placeholders are refused.
+- Changing the password does not change the data key or recovery key. An old copy of the vault still opens with the old password.
+- Anyone with access to your account can delete the vault. Keep backups.
+- Not independently audited. Try it on a copy first.
+- Temporary unlock keeps the data key in the memory of a waiting process. Files are plaintext until relocked; crash, sign-out or shutdown leaves them so until Quick lock.
+- %LOCALAPPDATA%\ChanduLocker\folders holds folder paths and wrapped keys. An old record still accepts the password it was made with.

@@ -1,0 +1,26 @@
+[workspace]
+members = ["shell"]
+
+[package]
+name = "ChanduLocker"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+aes-gcm = { version = "0.10.3", features = ["zeroize"] }
+argon2 = { version = "0.5.3", features = ["zeroize"] }
+getrandom = "0.2"
+zeroize = "1"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_LibraryLoader","Win32_System_Threading","Win32_Security","Win32_Storage_FileSystem"] }
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+[profile.release.package.argon2]
+opt-level = 3
+[profile.release.package.blake2]
+opt-level = 3
