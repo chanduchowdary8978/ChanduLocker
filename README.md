@@ -1,85 +1,140 @@
 # ChanduLocker — Human-Designed Folder Protection, AI-Assisted Implementation
 
-**A Windows folder-locking application with an encrypted vault workflow, recovery design, automatic relocking and Explorer integration.**
+**I designed the folder-protection model, vault lifecycle, security boundaries, recovery flows and Windows integration. AI coding tools generated the implementation under my direction.**
 
-> **Engineering approach:** The project owner directed the product concept, system structure, feature set, interaction flows, security requirements, Windows integration approach and iterative refinement. AI coding tools generated the source code from those directions. This is human-directed system design with AI-assisted code generation—not a claim of manually authored source code.
+ChanduLocker is a Windows folder-locking application built around an encrypted vault. The engineering challenge I focused on was not simply encrypting files: it was designing a complete and recoverable lifecycle for locking, temporary access, relocking, permanent restoration and failure handling.
 
-## Product overview
+## What I designed
 
-ChanduLocker is a Windows 10/11 folder locker. It exposes folder actions through an eight-segment interface and supports locking, temporary unlock, permanent unlock, password changes, recovery, quick lock, auto-lock and settings.
-
-The design combines a Rust vault engine, Windows-specific filesystem operations, a native Windows UI and a separate Windows 11 Explorer context-menu extension.
-
-## System flow
-
-    Explorer / Send To / direct launch
-                  |
-                  v
-           ChanduLocker.exe
-                  |
-                  v
-         Windows interaction layer
-                  |
-                  v
-             Vault engine
-        /       |        \
-   Password  Recovery   Session
-        \       |        /
-                  |
-                  v
-          Authenticated vault
-                  |
-                  v
-       Verify -> remove originals
-
-Original files are removed only after the generated vault has been read back, authenticated and compared with the source files. Unlock authenticates the vault before restoring plaintext.
-
-## Designed capabilities
-
-- Lock a selected folder into a single encrypted vault file.
-- Temporary unlock with a retained in-memory session and automatic relocking.
+I defined the product behaviour and the end-to-end workflows for:
+- Locking a selected folder into a single authenticated vault.
+- Temporary unlock with an active session and automatic relocking.
 - Permanent unlock after credential verification.
-- Separate password and recovery-key access paths.
-- Change password without re-encrypting the entire encrypted body.
-- Quick lock for active temporary sessions and folders left unlocked.
-- Configurable inactivity-based auto-lock.
-- Windows 10 context-menu and Send To integration.
-- Windows 11 first-level Explorer menu through a native COM shell extension.
-- Installation rollback logic and uninstall workflow.
+- Independent password and recovery-key access.
+- Password changes without re-encrypting the encrypted file body.
+- Quick lock and configurable inactivity-based relocking.
+- Windows Explorer context-menu and Send To entry points.
+- A Windows UI built around an eight-segment action wheel.
+- Installation, rollback and uninstall behaviour for Windows integration.
 
-## Security design and limits
+## System architecture
 
-The vault engine uses AES-256-GCM authenticated encryption, Argon2id-derived wrapping keys, random per-lock data keys, chunked records and a recovery key. It checks for unsupported filesystem cases such as links, cloud placeholders, read-only/special files and alternate data streams.
+The design separates the vault engine from Windows-specific interaction and shell integration.
 
-Ordinary file deletion is not secure erasure. Temporary unlock means plaintext is present while unlocked. Losing both password and recovery key means the data cannot be recovered. This project has not been independently security-audited. Read SECURITY.md before using it with important data.
+```text
+Windows Explorer / Send To / Application UI
+                    |
+                    v
+             ChanduLocker UI
+                    |
+                    v
+             Vault lifecycle
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+   Credential handling   Session management
+          |                   |
+          +---------+---------+
+                    |
+                    v
+             Rust vault engine
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+   Authenticated vault   Filesystem transaction
+          |                   |
+          +---------+---------+
+                    |
+                    v
+       Verified lock / restore result
+```
+
+## Lock workflow: integrity before source removal
+
+1. Validate the selected folder and reject unsupported filesystem objects.
+2. Generate a random data-encryption key for the lock operation.
+3. Derive wrapping keys from the password and recovery key.
+4. Wrap the same data key independently for both credential paths.
+5. Encrypt directory and file records in chunks using authenticated encryption.
+6. Write the result to a temporary vault file.
+7. Read back and authenticate the vault, then compare it against the original source.
+8. Commit the verified vault and only then remove the source files.
+
+This ordering is a central design decision: the source is not supposed to be removed merely because encryption output was written. The generated vault must first pass verification.
+
+## Unlock workflow: authenticate before restoring
+
+1. Validate the vault header and format.
+2. Derive a wrapping key from the supplied password or recovery key.
+3. Unwrap the data key.
+4. Authenticate the vault record stream before writing plaintext.
+5. Restore files through temporary files and commit them.
+6. Restore supported metadata and verify the restored content.
+7. Remove the vault only after restoration succeeds.
+
+Existing conflicting files are not silently overwritten.
+
+## Engineering decisions and trade-offs
+
+### 1. Separate data key from user credentials
+A random per-lock data key encrypts the content. Password and recovery credentials independently wrap that key. This supports a recovery route and allows password changes by re-wrapping the data key instead of re-encrypting the complete vault body.
+
+### 2. Authenticated encryption and chunked records
+The vault uses AES-256-GCM and 1 MiB data chunks. Chunking avoids requiring the whole folder to be loaded into memory, while authenticated records allow corruption and tampering to be detected during reading.
+
+### 3. Verify before destructive filesystem changes
+The engine writes to a temporary file, flushes it, reads it back and checks it against the source before committing the vault and removing originals. This prioritizes data integrity over raw operation speed.
+
+### 4. Temporary unlock is a distinct state
+Temporary access is not treated as permanent decryption. The application retains the relock session, observes filesystem changes and triggers relocking after the configured inactivity interval or a Quick lock request. This improves convenience but cannot eliminate the period when plaintext exists on disk.
+
+### 5. Keep Windows integration outside the vault format
+The core vault logic, Windows filesystem operations, desktop UI and Explorer COM extension have separate responsibilities. This keeps cryptographic and file-format behaviour distinct from shell-specific integration.
+
+### 6. Fail explicitly on unsupported filesystem cases
+The implementation checks for conditions such as links, cloud placeholders, read-only/special files and alternate data streams rather than silently claiming to preserve every possible NTFS feature.
+
+## Implementation structure
+
+| Area | Responsibility |
+|---|---|
+| `src/lib.rs` | Vault format, key derivation/wrapping, encryption, verification, lock/unlock and password change |
+| `src/ui.rs` | User interaction, credentials, action wheel, settings and temporary-session lifecycle |
+| `src/win.rs` | Windows filesystem operations, write-through rename, metadata and change notifications |
+| `shell/src/lib.rs` | Windows Explorer COM command integration |
+| `BUILD.ps1` | Locked Cargo build and distribution assembly |
+| `INSTALL.ps1`, `UNINSTALL.ps1` | Windows integration and removal lifecycle |
+
+## Technology choices
+
+Rust 2021, Cargo workspace, AES-256-GCM, Argon2id, zeroize and Windows APIs through windows-sys/windows-rs. The shell extension is a separate Rust cdylib.
+
+## AI-assisted implementation
+
+I designed the product behaviour, vault lifecycle, security expectations, recovery model, Windows integration and failure-handling requirements. AI coding tools generated the Rust and PowerShell implementation from that direction. I refined the requirements and implementation through review and testing. I do not claim to have manually written every source line.
 
 ## Build
 
-    powershell -ExecutionPolicy Bypass -File .\BUILD.ps1
+```powershell
+powershell -ExecutionPolicy Bypass -File .\BUILD.ps1
+```
 
-The build script runs cargo test --release --locked, builds the workspace and copies the executable and shell DLL into dist/. The current TESTS.md says this source revision was compiled only in a GNU Windows cross-build; neither the app nor test suite was run in that environment.
+Install and uninstall scripts are documented in [Development](docs/DEVELOPMENT.md).
 
-## Install and remove
+## Security and verification boundaries
 
-    powershell -ExecutionPolicy Bypass -File .\INSTALL.ps1
-    powershell -ExecutionPolicy Bypass -File .\UNINSTALL.ps1
+Ordinary deletion is not secure erasure. Temporary unlock means plaintext is present while unlocked. Losing both password and recovery key means the data cannot be recovered. The project has not been independently security-audited.
 
-Windows 11 package/certificate installation may require administrator approval. Review the installer before running it.
+The current [TESTS.md](TESTS.md) records that this source revision was compiled only in a GNU Windows cross-build; neither the application nor the test suite was run in that environment. MSVC release build, Windows installer and Explorer integration still require target-machine validation. See [SECURITY.md](SECURITY.md) and [Testing](docs/TESTING.md).
 
-## Technology
+## Detailed engineering notes
 
-Rust 2021, Cargo workspace, Windows APIs through windows-sys/windows-rs, AES-GCM, Argon2id and zeroize. The Windows 11 shell extension is a separate Rust cdylib.
+- [System architecture](docs/ARCHITECTURE.md)
+- [Feature implementation map](docs/IMPLEMENTATION.md)
+- [AI-assisted development and my contribution](docs/AI_ASSISTED_DEVELOPMENT.md)
+- [Development guide](docs/DEVELOPMENT.md)
+- [Testing and verification](docs/TESTING.md)
 
-## Documentation
-
-- docs/ARCHITECTURE.md — system design and data flows
-- docs/IMPLEMENTATION.md — features and source mapping
-- docs/AI_ASSISTED_DEVELOPMENT.md — project-owner contribution model
-- docs/DEVELOPMENT.md — build and install
-- docs/TESTING.md — verification and manual test matrix
-- docs/ROADMAP.md — future engineering priorities
-- SECURITY.md — cryptographic and filesystem limitations
-
-## Portfolio headline
-
-**Human-Designed Folder Security · AI-Assisted Rust and Windows Implementation**
+**Portfolio theme: I design security-sensitive workflows and system boundaries; AI coding tools help implement the design as working software.**
